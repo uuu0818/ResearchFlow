@@ -43,24 +43,56 @@ def describe(exc):
     if isinstance(exc,URLError): return '无法连接，请检查网络'
     return type(exc).__name__
 
+def coverage_gaps(action, questions, rows):
+    """A question is covered only when the reviewer names usable source IDs."""
+    available = {row['ref'] for row in rows if row['summary']}
+    coverage = action.get('coverage', {})
+    if not isinstance(coverage, dict):
+        return questions
+    gaps = []
+    for index, question in enumerate(questions, 1):
+        refs = coverage.get(str(index))
+        if not isinstance(refs, list) or not refs or any(
+            not isinstance(ref, str) or ref not in available for ref in refs
+        ):
+            gaps.append(question)
+    return gaps
+
+
 def run(q,ai=False):
     q=q.strip()
     if not 1<=len(q)<=400: raise ValueError('请输入 1 至 400 字的问题')
     if ai and not os.getenv('DEEPSEEK_API_KEY'): raise ValueError('尚未配置密钥')
     rows=[]; trace=[]; seen=set()
+    questions = [part.strip() for part in re.split(r'[？?；;。]+|[，,](?=分别|各自|有何|有哪些|存在)', q) if part.strip()] or [q]
+    gaps = questions
+    needs_review = False
+    completed_searches = 0
+    last_english_query = ''
     for turn in range(3):
         if ai:
             try:
-                raw=model('你是研究规划与审核员。根据问题和已有材料决定下一步。只输出 JSON 对象，tool 为 papers（Crossref）、wiki（英文百科）或 finish（已有充分材料），query 为精简英文关键词，reason 为一句中文依据。最多三次检索。',[q,trace,rows])
+                raw=model('逐项审核子问题。只输出 JSON，coverage 的键为从 1 开始的字符串编号，值为能直接回答该项的已有摘要引用编号列表，缺证据填空列表。tool 为 papers、wiki 或 finish。全部覆盖才选 finish。多项问题至少执行两次检索，第一轮后应按一个具体缺口用新关键词补搜。query 使用 3 至 8 个英文关键词或一个正式论文、基准名称。避免把多个基准名称和所有能力、局限塞进同一个查询。将领域案例与支持通用结论的直接证据分开。',[q,trace,rows,questions])
                 action=json.loads(raw.removeprefix('```json').removesuffix('```').strip())
-                tool=action['tool']; term=str(action.get('query',''))[:180]
-                if tool=='finish' and not any(x['summary'] for x in rows):
-                    trace.append('尚无摘要，继续寻找可用材料')
-                    continue
-                if tool=='finish' and rows:
-                    trace.append('结束 · '+str(action.get('reason','材料已足够'))); break
+                tool = action['tool']
+                term = str(action.get('query', '')).strip()
+                if len(term) > 180:
+                    cutoff = term[:180]
+                    term = cutoff.rpartition(' ')[0] or cutoff
+                gaps = coverage_gaps(action, questions, rows)
+                needs_review = False
+                if tool=='finish' and not gaps and (len(questions)==1 or completed_searches>=2):
+                    trace.append('停止检索 · 各项已有候选引用，正文仍会说明证据局限')
+                    break
+                if tool=='finish':
+                    trace.append('证据覆盖不足，继续检索' if gaps else '多项问题已有候选引用，再做一轮补充检索')
+                    tool = 'papers'
+                    if not term and last_english_query:
+                        term = last_english_query[:155] + ' empirical study'
                 if tool not in ('wiki','papers') or not term.strip(): raise ValueError('模型未给出有效检索动作')
                 trace.append(str(action.get('reason','')))
+                if term.isascii():
+                    last_english_query = term
             except Exception as exc:
                 trace.append('DeepSeek 规划失败 · '+describe(exc))
                 if rows:
@@ -78,12 +110,17 @@ def run(q,ai=False):
             batch=search(tool,term)
         except Exception as e:
             trace.append(f'{tool} · {term} · 请求失败 {describe(e)}'); continue
+        completed_searches += 1
         before=len(rows)
+        summaries_before = sum(bool(row['summary']) for row in rows)
         for x in batch:
+            x = {**x, 'title': clean(x['title'])}
             k=re.sub(r'\W','',x['title'].casefold())
             if not k or k in seen: continue
             seen.add(k); rows.append(dict(x,ref='S'+str(len(rows)+1)))
-        trace.append(f'{tool} · {term} · 新增 {len(rows)-before} 条')
+        summaries_added = sum(bool(row['summary']) for row in rows) - summaries_before
+        trace.append(f'{tool} · {term} · 新增 {len(rows)-before} 条，其中 {summaries_added} 条有摘要或片段')
+        needs_review = len(rows) > before
     else:
         if ai:
             trace.append('已达到三轮上限，未确认材料充分')
@@ -93,11 +130,22 @@ def run(q,ai=False):
     if not rows: report='未获取记录，请检查检索日志或更换英文关键词。'
     if ai and evidence:
         try:
-            draft=model('仅根据给出的摘要或片段，逐项回答原问题。按相关性优先选直接证据，区分领域案例和通用结论。比较类问题逐项列出方法、衡量能力、局限。单列未覆盖的问题，不推测截断部分。每个事实句末引用 [S1] 形式编号，不把片段当全文。',[q,evidence])
+            if needs_review:
+                try:
+                    raw = model('只审核最终材料，不再检索。输出 JSON 对象，字段 coverage 的键为从 1 开始的字符串编号，值为直接支持该子问题的摘要引用编号列表。找不到直接支持填空列表。', [q, evidence, questions])
+                    review = json.loads(raw.removeprefix('```json').removesuffix('```').strip())
+                    gaps = coverage_gaps(review, questions, evidence)
+                except Exception as exc:
+                    gaps = questions
+                    trace.append('最终覆盖审核失败 · '+describe(exc))
+            trace.append('覆盖审核标出的缺口：'+'；'.join(gaps) if gaps else '覆盖审核为各项标记了候选引用，具体结论以报告中的局限说明为准')
+            draft=model('仅根据给出的摘要或片段，逐项回答原问题。按相关性优先选直接证据，区分领域案例和通用结论。比较类问题逐项列出方法、衡量能力、局限。单列未覆盖的问题，不推测截断部分。每个事实句末引用 [S1] 形式编号，不把片段当全文。',[q,evidence,{"子问题":questions,"尚缺直接证据":gaps}])
             refs=set(re.findall(r'\[(S\d+)\]',draft))
             if not refs or not refs<={x['ref'] for x in evidence}: raise ValueError()
             report=draft+'\n\n仅校验引用编号，结论需对照原文。'
         except Exception as e: trace.append('DeepSeek 综合失败，保留来源 · '+describe(e))
+    if gaps and ai:
+        report += '\n\n## 尚缺直接证据或未能确认覆盖\n' + '\n'.join('- '+gap for gap in gaps)
     return dict(trace=trace,rows=rows,report=report)
 
 class Handler(BaseHTTPRequestHandler):
@@ -124,4 +172,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     ThreadingHTTPServer.allow_reuse_address=False
     ThreadingHTTPServer(('127.0.0.1',8770),Handler).serve_forever()
+
 
