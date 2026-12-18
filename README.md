@@ -1,2 +1,13 @@
-# ResearchFlow
-Python 研究助手 · DeepSeek 多轮检索决策、Crossref 与 Wikipedia 检索、引用编号校验和 Markdown 导出
+# ResearchFlow 入门
+
+用 Python 3.10+ 在此目录执行 python start.py，粘贴密钥或按回车跳过。浏览器打开 8771 端口。密钥只在进程中使用，勾选模型选项后会发送问题和检索材料到 DeepSeek，最多三次规划和一次写作，按用量收费。基础模式也会把关键词发送给公开检索服务。不要输入敏感信息。导出后再刷新页面。
+
+## 第一课：谁决定下一步？
+
+打开 app.py 的 run 函数。rows 是已获取的材料，trace 是行动记录，seen 用于按标题去重。基础模式先查 Crossref，不足 3 条带摘要的记录才查英文维基百科。这条规则只衡量数量。试着把阈值从 3 调成 6，重启后再搜索 AI agent evaluation benchmarks，预测并观察第二个工具是否被调用。
+
+模型模式每轮都能看到之前取得的材料，选择 papers、wiki 或 finish。Python 只执行允许的动作。达到三轮上限强制停止，写作只使用有摘要或片段的记录。引用编号存在不代表内容正确。
+
+运行 python -m unittest -v 查看不消耗 API 额度的测试。读 test_review，解释为什么报告引用 S2 会被拒绝。再尝试构造一个编号正确但结论错误的例子，观察校验器的局限。
+
+当前版本是单个决策循环，未使用 LangGraph，未实现任意网页搜索、文件上传、历史记录或多智能体协作。

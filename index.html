@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ResearchFlow · 研究工作台</title>
+<style>
+body{margin:0;background:#f5f5ef;color:#183634;font:16px/1.7 system-ui}main{max-width:980px;margin:auto;padding:30px 5%}header,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #c6d3ce;padding-bottom:18px;font:bold 22px Georgia}small,label{font:14px system-ui;color:#506962}h1{font-size:clamp(28px,5vw,44px);margin:38px 0 6px}section,article{background:white;border:1px solid #d9e0db;padding:22px;border-radius:14px;margin:16px 0}textarea{width:100%;box-sizing:border-box;resize:vertical;font:18px/1.6 system-ui;border:none;padding:10px 0}button{background:#14594c;color:white;border:0;border-radius:8px;padding:12px 19px;font:bold 15px system-ui;cursor:pointer}button:disabled{opacity:.45}a{color:#116957;font-weight:650}pre{white-space:pre-wrap;font:inherit}article{overflow-wrap:anywhere}#log{border-left:3px solid #d79a4b;padding-left:16px}p{color:#526962}
+</style><main><header>◈ ResearchFlow <small>研究工作台　/　01</small></header>
+<h1>今天想研究什么？</h1>用英文关键词查找论文与百科条目。启用 DeepSeek 后可用中文提问。
+<section><textarea id="q" aria-label="研究问题">AI agent evaluation benchmarks</textarea><nav><label><input type="checkbox" id="ai" AI_DISABLED> DeepSeek 自主检索与综合（按量计费）</label><button id="go">开始研究 →</button></nav><small id="tip"></small></section>
+<div id="log" role="status">等待开始 · 基础检索无需密钥</div><nav><h2>研究结果</h2><button disabled id="save">导出 Markdown</button></nav><pre id="report"></pre><div id="sources"></div></main>
+<script>
+const $=id=>document.getElementById(id);let md='';
+$('tip').textContent=$('ai').disabled?'当前未配置密钥，使用基础检索。':'勾选后将向 DeepSeek 发送问题和检索材料。';
+$('go').onclick=async()=>{
+let q=$('q').value.trim();if(!q)return;
+$('go').disabled=$('save').disabled=true;$('sources').replaceChildren();$('report').textContent='';$('log').textContent='正在检索和检查材料…';
+try{
+let r=await (await fetch('/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q,ai:$('ai').checked})})).json();
+if(r.error)throw Error(r.error);
+$('log').innerText=r.trace.join('\n');$('report').textContent=r.report;
+md='# '+q+'\n\n'+new Date().toISOString()+'\n\n'+r.report+'\n\n## 检索记录\n'+r.trace.join('\n\n');
+for(let x of r.rows){
+let d=document.createElement('article'),a=document.createElement('a'),p=document.createElement('p');
+a.href=x.link;a.target='_blank';a.rel='noopener noreferrer';a.textContent='['+x.ref+'] '+x.title;p.textContent=x.summary||'仅有题录，请打开原文核实。';d.append(a,p);$('sources').append(d);
+md+='\n\n## '+a.textContent+'\n'+x.link+'\n\n'+p.textContent}
+$('save').disabled=!r.rows.length
+}catch(e){$('log').textContent=e.message}finally{$('go').disabled=false}}
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([md],{type:'text/markdown'}));a.download='ResearchFlow.md';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+</script></html>
